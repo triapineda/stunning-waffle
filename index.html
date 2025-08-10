@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>IG Grid — 4:5 • 3 columns • 9 default</title>
+<style>
+:root { --gap:6px; --tile-radius:0px; --tile-aspect:4/5; --bg:#fff; --fg:#111; }
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial}
+.app{max-width:980px;margin:0 auto;padding:16px}
+.topbar{display:flex;justify-content:flex-end;gap:8px;margin-bottom:12px}
+button{appearance:none;border:0;padding:10px 14px;border-radius:4px;background:#111;color:#fff;font-weight:600;cursor:pointer}
+button:hover{filter:brightness(1.08)}
+.grid{
+  display:grid;
+  grid-template-columns:repeat(3, minmax(0,1fr));
+  gap:var(--gap);
+  min-height:320px;
+  outline:2px dashed transparent;
+  outline-offset:6px;
+}
+.grid.dropactive{ outline-color:#e5e7eb; background:#fafafa; }
+.tile{
+  position:relative;width:100%;aspect-ratio:var(--tile-aspect);
+  border-radius:var(--tile-radius);overflow:hidden;background:#f8f9fa;outline:none
+}
+.tile img{width:100%;height:100%;object-fit:cover;display:block;user-select:none;-webkit-user-drag:none}
+.tile.draggable{cursor:grab}
+.tile.dragging{opacity:.5;cursor:grabbing}
+.placeholder{
+  background:#f8f9fa;
+  border:1px solid #e5e7eb;
+}
+.note{margin-top:10px;color:#666;font-size:12px}
+.err{margin-top:10px;color:#b91c1c;background:#fee2e2;border:1px solid #fecaca;padding:8px 10px;border-radius:6px;display:none}
+input[type="file"]{position:absolute;left:-9999px;top:-9999px;opacity:0;width:1px;height:1px}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <button id="refreshBtn">Refresh</button>
+    <button id="uploadBtn">+ Add</button>
+    <input id="fileInput" type="file" accept="image/*" />
+  </div>
+  <div id="grid" class="grid" aria-live="polite" aria-busy="false"></div>
+  <div id="err" class="err"></div>
+  <div class="note">Drag to rearrange. Click <b>+ Add</b>, or drop/paste an image. Order saves in this browser.</div>
+</div>
+
+<script>
+(function(){
+  const grid = document.getElementById('grid');
+  const refreshBtn = document.getElementById('refreshBtn');
+  const uploadBtn = document.getElementById('uploadBtn');
+  const fileInput = document.getElementById('fileInput');
+  const errBox = document.getElementById('err');
+  const LS_KEY = 'ig_images_v2_filesOnly';
+
+  let images = [];
+
+  function showErr(msg){ errBox.textContent = msg || ''; errBox.style.display = msg ? 'block' : 'none'; }
+  function clearErr(){ showErr(''); }
+
+  function load(){
+    try { images = JSON.parse(localStorage.getItem(LS_KEY)) || []; }
+    catch { images = []; }
+  }
+  function save(){
+    try { localStorage.setItem(LS_KEY, JSON.stringify(images)); } catch {}
+  }
+
+  function targetTileCount(){
+    const n = images.length;
+    if (n <= 9) return 9;
+    return Math.ceil(n / 3) * 3;
+  }
+
+  function render(){
+    clearErr();
+    grid.setAttribute('aria-busy','true');
+    grid.innerHTML = '';
+
+    const total = targetTileCount();
+
+    // Real images (draggable)
+    images.forEach((p, i) => {
+      const t = document.createElement('div');
+      t.className = 'tile draggable';
+      t.draggable = true;
+      t.setAttribute('data-img-index', i);
+      const img = document.createElement('img');
+      img.alt = 'Post image';
+      img.loading = 'lazy';
+      img.src = p.image;
+      t.appendChild(img);
+      grid.appendChild(t);
+      attachDnD(t);
+    });
+
+    // Placeholders
+    const placeholdersToAdd = total - images.length;
+    for (let i = 0; i < placeholdersToAdd; i++){
+      const ph = document.createElement('div');
+      ph.className = 'tile placeholder';
+      grid.appendChild(ph);
+    }
+
+    grid.setAttribute('aria-busy','false');
+  }
+
+  // Add image helpers
+  function placeImage(src){
+    images.unshift({ image: src });
+    save();
+    render();
+  }
+
+  function fileToDataURL(file){
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read file'));
+      reader.onload = () => resolve(reader.result);
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // Click + Add → open file picker (no URL prompts anymore)
+  uploadBtn.addEventListener('click', () => {
+    fileInput.value = ''; // reset so the same file can be picked again if needed
+    fileInput.click();
+  });
+
+  // File chosen
+  fileInput.addEventListener('change', async (e) => {
+    clearErr();
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      const dataUrl = await fileToDataURL(file);
+      placeImage(dataUrl);
+    } catch (err) {
+      showErr(err.message || 'Upload failed.');
+    }
+  });
+
+  // Drag & drop add
+  ;['dragenter','dragover'].forEach(evt =>
+    grid.addEventListener(evt, (e)=>{ e.preventDefault(); grid.classList.add('dropactive'); })
+  );
+  ;['dragleave','dragend','drop'].forEach(evt =>
+    grid.addEventListener(evt, ()=> grid.classList.remove('dropactive'))
+  );
+  grid.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    const file = e.dataTransfer?.files && e.dataTransfer.files[0];
+    if (!file) return;
+    try {
+      const dataUrl = await fileToDataURL(file);
+      placeImage(dataUrl);
+    } catch (err) {
+      showErr(err.message || 'Drop failed.');
+    }
+  });
+
+  // Paste add (Cmd/Ctrl+V an image)
+  document.addEventListener('paste', async (e) => {
+    const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
+    if (!item) return;
+    try {
+      const file = item.getAsFile();
+      const dataUrl = await fileToDataURL(file);
+      placeImage(dataUrl);
+    } catch (err) {
+      showErr(err.message || 'Paste failed.');
+    }
+  });
+
+  // Drag & drop reorder (images only)
+  let dragging = null;
+  let placeholderEl = null;
+
+  function attachDnD(tile){
+    tile.addEventListener('dragstart', (e) => {
+      dragging = tile;
+      tile.classList.add('dragging');
+      const dt = document.createElement('canvas'); dt.width = dt.height = 0;
+      e.dataTransfer.setDragImage(dt, 0, 0);
+      e.dataTransfer.effectAllowed = 'move';
+
+      placeholderEl = document.createElement('div');
+      placeholderEl.className = 'tile placeholder';
+      placeholderEl.style.aspectRatio = getComputedStyle(tile).aspectRatio || '4 / 5';
+      grid.insertBefore(placeholderEl, tile.nextSibling);
+    });
+
+    tile.addEventListener('dragend', () => {
+      if (placeholderEl) {
+        grid.insertBefore(dragging, placeholderEl);
+        placeholderEl.remove();
+        placeholderEl = null;
+      }
+      tile.classList.remove('dragging');
+      dragging = null;
+      syncImagesFromDOM();
+    });
+  }
+
+  grid.addEventListener('dragover', (e) => {
+    if (!dragging) return;
+    e.preventDefault();
+    const after = getAfterElement(e.clientX, e.clientY);
+    if (after == null) grid.appendChild(placeholderEl);
+    else grid.insertBefore(placeholderEl, after);
+  });
+
+  function getAfterElement(x, y){
+    const els = [...grid.querySelectorAll('.tile:not(.dragging)')]; // include placeholders
+    let closest = null, closestOffset = -Infinity;
+    for (const el of els){
+      const r = el.getBoundingClientRect();
+      const dist = -Math.hypot((r.x + r.width/2) - x, (r.y + r.height/2) - y);
+      if (dist > closestOffset){ closestOffset = dist; closest = el; }
+    }
+    return closest;
+  }
+
+  function syncImagesFromDOM(){
+    const domImages = [...grid.querySelectorAll('.tile.draggable')];
+    const current = images.slice();
+    const newOrder = [];
+    domImages.forEach(el => {
+      const idx = parseInt(el.getAttribute('data-img-index'), 10);
+      if (Number.isFinite(idx)) newOrder.push(current[idx]);
+    });
+    images = newOrder;
+    [...grid.querySelectorAll('.tile.draggable')].forEach((el, i) => el.setAttribute('data-img-index', i));
+    save();
+  }
+
+  // Buttons
+  refreshBtn.addEventListener('click', render);
+
+  // Init
+  load(); render();
+})();
+</script>
+</body>
+</html>
